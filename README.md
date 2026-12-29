@@ -16,7 +16,12 @@ blood run
 blood test
 ```
 
-## What to look at
+## Life engine swap
+
+[`life/`](life/README.md) is a second demo: the Game of Life in the browser, switching between
+JavaScript and Blood (as WebAssembly) while it runs. Open `life/web/index.html` to play.
+
+## What to look at in the blood bank
 
 | Feature | Where |
 |---|---|
