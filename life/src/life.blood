@@ -1,0 +1,96 @@
+// Conway's Game of Life on a grid that wraps, one byte per cell (0 or 1).
+namespace life
+
+/// Row `y` of the grid, borrowed.
+fn row(src: [u8], w: u64, y: u64) -> [u8] { src[y * w..y * w + w] }
+
+fn above(y: u64, h: u64) -> u64 { if y == 0 { h - 1 } else { y - 1 } }
+fn below(y: u64, h: u64) -> u64 { if y + 1 == h { 0 } else { y + 1 } }
+
+/// 1 if a cell lives on. With `n` neighbours and `c` its own state, `n | c` is 3
+/// exactly when n is 3, or when n is 2 and the cell is alive.
+@inline fn next_cell(n: u8, c: u8) -> u8 {
+    if (n | c) == 3 { 1 } else { 0 }
+}
+
+/// Slides a 3-wide window along the row, keeping three column sums, so each cell
+/// needs three new reads. `web/js-engine.js` is the same algorithm, to keep the
+/// race fair.
+fn step_row(up: [u8], mid: [u8], down: [u8], mut out: [u8]) {
+    let w = mid.len()
+    if up.len() != w || down.len() != w || out.len() != w || w == 0 { return }
+    let left = up[w - 1] + mid[w - 1] + down[w - 1]
+    let here = up[0] + mid[0] + down[0]
+    for x in 0..w {
+        let next = if x + 1 == w { 0 } else { x + 1 }
+        let right = up[next] + mid[next] + down[next]
+        let c = mid[x]
+        out[x] = next_cell(left + here + right - c, c)
+        left = here
+        here = right
+    }
+}
+
+/// The three cells above, at and below column `x`.
+@inline fn column(up: [u8], mid: [u8], down: [u8], x: u64) -> simd<u8, 16> {
+    std.simd.u8x16.load_slice(up, x) + std.simd.u8x16.load_slice(mid, x) + std.simd.u8x16.load_slice(down, x)
+}
+
+/// The same rules, 16 cells at a time. JavaScript has no SIMD to answer with.
+fn step_row_simd(up: [u8], mid: [u8], down: [u8], mut out: [u8]) {
+    let w = mid.len()
+    if up.len() != w || down.len() != w || out.len() != w || w == 0 { return }
+    out[0] = cell_at(up, mid, down, 0)
+    let x: u64 = 1
+    while x + 17 <= w {
+        let c = std.simd.u8x16.load_slice(mid, x)
+        let n = column(up, mid, down, x - 1) + column(up, mid, down, x) + column(up, mid, down, x + 1) - c
+        let lives = std.simd.u8x16.in_range(n | c, 3, 3)
+        std.simd.u8x16.store_slice(std.simd.boolx16.select_u8(lives, 1, 0), mut out, x)
+        x += 16
+    }
+    while x < w {
+        out[x] = cell_at(up, mid, down, x)
+        x += 1
+    }
+}
+
+/// One cell on its own, for the ends of a row that SIMD can't reach.
+fn cell_at(up: [u8], mid: [u8], down: [u8], x: u64) -> u8 {
+    let w = mid.len()
+    let l = if x == 0 { w - 1 } else { x - 1 }
+    let r = if x + 1 == w { 0 } else { x + 1 }
+    let n = up[l] + up[x] + up[r] + mid[l] + mid[r] + down[l] + down[x] + down[r]
+    next_cell(n, mid[x])
+}
+
+/// Writes the generation after `src` into `dst`. Both hold `w * h` cells.
+pub fn step(src: [u8], mut dst: [u8], w: u64, h: u64) {
+    for y in 0..h {
+        step_row(row(src, w, above(y, h)), row(src, w, y), row(src, w, below(y, h)), mut dst[y * w..y * w + w])
+    }
+}
+
+pub fn step_simd(src: [u8], mut dst: [u8], w: u64, h: u64) {
+    for y in 0..h {
+        step_row_simd(row(src, w, above(y, h)), row(src, w, y), row(src, w, below(y, h)), mut dst[y * w..y * w + w])
+    }
+}
+
+fn sizes_match(src: [u8], dst: [u8], w: u32, h: u32) -> bool {
+    let cells = w.to_u64() * h.to_u64()
+    cells > 0 && src.len() == cells && dst.len() == cells
+}
+
+/// Called from JavaScript. Returns 0, or 1 if the sizes don't match.
+@export("life_step") pub fn life_step(src: [u8], mut dst: [u8], w: u32, h: u32) -> u32 {
+    if !sizes_match(src, dst, w, h) { return 1 }
+    step(src, mut dst, w.to_u64(), h.to_u64())
+    0
+}
+
+@export("life_step_simd") pub fn life_step_simd(src: [u8], mut dst: [u8], w: u32, h: u32) -> u32 {
+    if !sizes_match(src, dst, w, h) { return 1 }
+    step_simd(src, mut dst, w.to_u64(), h.to_u64())
+    0
+}

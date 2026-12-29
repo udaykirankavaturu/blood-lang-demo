@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Life engine swap</title>
+<meta name="claude:search" content="Conway's Game of Life that swaps its engine mid-game between JavaScript, the Blood programming language, and Blood with SIMD. Draw cells, load a glider gun, change grid size, watch time per generation as bars, and run a head-to-head speed test. Dark red page with yellow, red and pale pink cells coloured by the engine that made them.">
+<meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#2b070d;--deep:#170306;--line:#6b2430;--ink:#fff1ee;--dim:#dcaaa6;--js:#f7df1e;--blood:#ff3b4a;--simd:#ffc4d6}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Rubik,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:20px max(16px,3vw) 40px;display:grid;gap:20px 32px}
+h1{font-size:clamp(30px,5vw,44px);line-height:1.05;margin:0 0 8px}h2{font-size:20px;margin:0 0 8px}p{margin:0;color:var(--dim);max-width:60ch}
+section+section{margin-top:26px}
+#board{display:block;width:100%;aspect-ratio:1;background:var(--deep);border-radius:6px;cursor:crosshair;touch-action:none}
+#board.crisp{image-rendering:pixelated}
+button,select{font:500 16px Rubik,system-ui,sans-serif;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:6px;background:var(--deep);color:var(--ink);cursor:pointer}
+button:hover,select:hover{border-color:var(--dim)}button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:12px}
+label{font-size:14px;color:var(--dim);display:grid;gap:2px}
+#engines{display:grid;gap:8px}
+#engines button{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:10px 14px;text-align:left;width:100%}
+#engines button[aria-pressed=true]{background:var(--c);border-color:var(--c);color:#170306}
+#engines b{font-weight:700}#engines span{font-variant-numeric:tabular-nums}
+i.bar{grid-column:1/-1;display:block;height:8px;border-radius:4px;background:var(--c);width:0}
+[aria-pressed=true] i.bar{background:#170306}
+.res{display:grid;grid-template-columns:1fr auto;gap:2px 10px;margin-top:10px;font-variant-numeric:tabular-nums}
+#stat{margin-top:10px;font-variant-numeric:tabular-nums}#go{background:var(--ink);color:#170306;border-color:var(--ink)}
+#verdict{margin-top:12px;color:var(--ink)}
+@media(min-width:680px){main{grid-template-columns:minmax(0,1.5fr) minmax(250px,1fr)}#board{max-height:86vh;object-fit:contain}}
+</style></head><body>
+<main>
+<div>
+  <canvas id="board" role="img" aria-label="Game of Life board. Draw on it to add cells."></canvas>
+  <div class="row">
+    <button id="play">Pause</button><button id="one">Step</button><button id="random">Random</button><button id="clear">Clear</button>
+    <label>Pattern<select id="pattern"><option value="">Choose…</option><option value="gun">Glider gun</option><option value="acorn">Acorn</option><option value="pulsar">Pulsar</option></select></label>
+    <label>Grid<select id="size"><option value="128">128 × 128</option><option value="256" selected>256 × 256</option><option value="512">512 × 512</option><option value="1024">1024 × 1024</option></select></label>
+    <label>Speed<select id="speed"><option value="0.2">Slow</option><option value="1" selected>Normal</option><option value="4">4×</option><option value="16">16×</option></select></label>
+  </div>
+  <p id="stat">Loading the Blood engine…</p>
+</div>
+<div>
+  <section><h1>Life engine swap</h1>
+  <p>One Game of Life, three engines. Switch while it runs: the game carries on, and each new cell takes the colour of the engine that made it.</p></section>
+  <section><h2>Engine</h2><div id="engines"></div>
+  <p style="margin-top:8px">Live time per generation, shorter is faster. Keys 1, 2, 3 switch and space pauses.</p></section>
+  <section><h2>Head to head</h2>
+  <p>Same start, same generations, turns taken in rotation. Reports each engine's median round.</p>
+  <div class="row"><button id="go" disabled>Run speed test</button></div><div id="results"></div><p id="verdict" role="status"></p></section>
+  <section><h2>Is it fair?</h2>
+  <p>JavaScript and Blood run the same sliding-window algorithm, one byte per cell. Blood SIMD handles 16 cells at once, which JavaScript has no way to write. Drawing and switching aren't timed.</p></section>
+</div>
+</main>
+<script src="js-engine.js"></script><script src="blood-engine.js"></script><script src="engines.js"></script>
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const engines = [
+  { id: "js", name: "JavaScript", color: "--js" },
+  { id: "blood", name: "Blood", color: "--blood" },
+  { id: "simd", name: "Blood SIMD", color: "--simd" },
+];
+const css = getComputedStyle(document.documentElement);
+// Canvas pixels are ABGR in memory order on every little-endian device.
+const abgr = (name) => { const v = parseInt(css.getPropertyValue(name).trim().slice(1), 16); return (0xff000000 | (v & 255) << 16 | (v & 0xff00) | v >> 16) >>> 0; };
+const palette = [abgr("--deep"), ...engines.map((e) => abgr(e.color))];
+const patterns = {
+  gun: ["........................O...........", "......................O.O...........", "............OO......OO............OO", "...........O...O....OO............OO", "OO........O.....O...OO..............", "OO........O...O.OO....O.O...........", "..........O.....O.......O...........", "...........O...O....................", "............OO......................"],
+  acorn: [".O.....", "...O...", "OO..OOO"],
+  pulsar: ["..OOO...OOO..", ".............", "O....O.O....O", "O....O.O....O", "O....O.O....O", "..OOO...OOO..", ".............", "..OOO...OOO..", "O....O.O....O", "O....O.O....O", "O....O.O....O", ".............", "..OOO...OOO.."],
+};
+const board = $("board"), ctx = board.getContext("2d");
+let n = 256, active = 0, game, maker, image, pixels, running = true, busy = true, gen = 0, credit = 0, statAt = 0;
+let live = engines.map(() => ({ ms: 0, gens: 0 }));
+
+$("engines").innerHTML = engines.map((e, i) => `<button id="e-${e.id}" style="--c:var(${e.color})" aria-pressed="${i === 0}"><b>${e.name}</b><span>not run yet</span><i class="bar"></i></button>`).join("");
+const fmt = (ms) => ms < 0.1 ? `${(ms * 1000).toFixed(1)} µs` : `${ms.toFixed(2)} ms`;
+
+function draw() {
+  const cells = game.cur;
+  for (let i = 0; i < cells.length; i++) {
+    // A cell keeps the colour of the engine that brought it to life.
+    maker[i] = cells[i] ? maker[i] || active + 1 : 0;
+    pixels[i] = palette[maker[i]];
+  }
+  ctx.putImageData(image, 0, 0);
+}
+function stats() {
+  let pop = 0; for (const c of game.cur) pop += c;
+  $("stat").textContent = `Generation ${gen.toLocaleString()}, ${pop.toLocaleString()} live cells`;
+  const avg = live.map((l) => l.gens ? l.ms / l.gens : 0), max = Math.max(...avg);
+  engines.forEach((e, i) => {
+    const b = $("e-" + e.id);
+    b.children[1].textContent = avg[i] ? fmt(avg[i]) : "not run yet";
+    b.children[2].style.width = max ? `${avg[i] / max * 100}%` : 0;
+  });
+}
+function advance(count) {
+  const t = performance.now();
+  for (let i = 0; i < count; i++) game.step();
+  const l = live[active];
+  l.ms += performance.now() - t; l.gens += count; gen += count;
+  // Forget old samples gradually, so the bar follows the current board.
+  if (l.gens > 600) { l.ms /= 2; l.gens /= 2; }
+}
+function setSize(size) {
+  game?.free(); n = size;
+  game = Life.makeEngine(engines[active].id, n);
+  maker = new Uint8Array(n * n);
+  board.width = board.height = n; board.classList.toggle("crisp", n <= 512);
+  image = ctx.createImageData(n, n); pixels = new Uint32Array(image.data.buffer);
+  live = engines.map(() => ({ ms: 0, gens: 0 }));
+  $("results").innerHTML = ""; $("verdict").textContent = "";
+}
+function reset(fill) { game.cur.fill(0); maker.fill(0); gen = 0; fill?.(game.cur); draw(); stats(); }
+function choose(i) {
+  if (busy || i === active) return;
+  const next = Life.makeEngine(engines[i].id, n);
+  next.cur.set(game.cur); game.free(); game = next; active = i;
+  engines.forEach((e, k) => $("e-" + e.id).setAttribute("aria-pressed", k === i));
+}
+function setRunning(on) { running = on; $("play").textContent = on ? "Pause" : "Play"; }
+function place(name) {
+  const p = patterns[name], x0 = (n - p[0].length) >> 1, y0 = (n - p.length) >> 1;
+  reset((c) => p.forEach((r, y) => [...r].forEach((ch, x) => { if (ch === "O") c[(y0 + y) * n + x0 + x] = 1; })));
+}
+const random = () => reset((c) => Life.seedGrid(c, 1 + Math.random() * 1e9));
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (busy) return;
+  if (running) {
+    credit += +$("speed").value;
+    const count = Math.floor(credit); credit -= count;
+    if (count) { advance(count); draw(); }
+  }
+  if (now - statAt > 250) { statAt = now; stats(); }
+}
+
+async function speedTest() {
+  busy = true; $("go").disabled = true; $("verdict").textContent = "Running…";
+  const pause = () => new Promise((r) => setTimeout(r));
+  const sets = engines.map((e) => Life.makeEngine(e.id, n)), times = engines.map(() => []);
+  const round = (e, gens) => { Life.seedGrid(e.cur, 42); const t = performance.now(); for (let i = 0; i < gens; i++) e.step(); return performance.now() - t; };
+  try {
+    await pause();
+    // Warm up every engine, then size a round to take JavaScript about 60 ms.
+    const warm = Math.max(4, Math.ceil(4e6 / (n * n)));
+    for (const e of sets) { round(e, warm); await pause(); }
+    const gens = Math.max(4, Math.round(60 / (round(sets[0], warm) / warm)));
+    for (let r = 0; r < 9; r++) for (let k = 0; k < sets.length; k++) {
+      const i = (r + k) % sets.length;
+      times[i].push(round(sets[i], gens) / gens); await pause();
+    }
+    const same = sets.every((e) => { const c = e.cur; return c.every((v, i) => v === sets[0].cur[i]); });
+    const med = times.map((t) => t.sort((a, b) => a - b)[t.length >> 1]), max = Math.max(...med);
+    $("results").innerHTML = engines.map((e, i) => `<div class="res" style="--c:var(${e.color})"><b>${e.name}</b><span>${fmt(med[i])}</span><i class="bar" style="width:${med[i] / max * 100}%"></i></div>`).join("");
+    const against = (i) => { const r = med[0] / med[i]; return r >= 1.05 ? `${r.toFixed(1)}× faster than` : r <= 0.95 ? `${(1 / r).toFixed(1)}× slower than` : "level with"; };
+    $("verdict").textContent = same
+      ? `On this device at ${n} × ${n}, Blood is ${against(1)} JavaScript and Blood SIMD is ${against(2)} it. All three ended on the same board after ${gens.toLocaleString()} generations.`
+      : "The engines ended on different boards, so ignore these times: that is a bug.";
+  } finally { sets.forEach((e) => e.free()); busy = false; $("go").disabled = false; }
+}
+
+engines.forEach((e, i) => $("e-" + e.id).onclick = () => choose(i));
+$("play").onclick = () => setRunning(!running);
+$("one").onclick = () => { if (busy) return; setRunning(false); advance(1); draw(); stats(); };
+$("random").onclick = () => { if (!busy) random(); };
+$("clear").onclick = () => { if (!busy) reset(); };
+$("pattern").onchange = (e) => { if (!busy && e.target.value) place(e.target.value); e.target.value = ""; };
+$("size").onchange = (e) => { if (busy) { e.target.value = n; return; } setSize(+e.target.value); random(); };
+$("go").onclick = speedTest;
+addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("select")) return;
+  if ("123".includes(e.key)) choose(e.key - 1);
+  if (e.key === " " && !e.target.matches("button")) { e.preventDefault(); setRunning(!running); }
+});
+let last = null;
+function paint(e) {
+  if (busy) return;
+  const box = board.getBoundingClientRect(), side = Math.min(box.width, box.height);
+  const x = Math.floor((e.clientX - box.left - (box.width - side) / 2) / side * n), y = Math.floor((e.clientY - box.top - (box.height - side) / 2) / side * n);
+  const from = last ?? [x, y], steps = Math.max(Math.abs(x - from[0]), Math.abs(y - from[1]), 1), r = n >> 8, cells = game.cur;
+  for (let s = 0; s <= steps; s++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+    const px = Math.round(from[0] + (x - from[0]) * s / steps) + dx, py = Math.round(from[1] + (y - from[1]) * s / steps) + dy;
+    if (px >= 0 && py >= 0 && px < n && py < n) cells[py * n + px] = 1;
+  }
+  last = [x, y]; draw();
+}
+board.onpointerdown = (e) => { board.setPointerCapture(e.pointerId); last = null; paint(e); };
+board.onpointermove = (e) => { if (e.buttons) paint(e); };
+
+if (matchMedia("(prefers-reduced-motion: reduce)").matches) setRunning(false);
+Life.loadBlood().then(() => { setSize(n); busy = false; $("go").disabled = false; random(); requestAnimationFrame(frame); })
+  .catch((err) => { $("stat").textContent = `The Blood engine could not start: ${err.message}`; });
+}
+</script></body></html>

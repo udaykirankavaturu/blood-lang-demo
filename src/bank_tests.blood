@@ -1,0 +1,99 @@
+namespace blood_bank
+
+const O_NEG: BloodType = BloodType { abo: .O, rh: .Neg }
+const A_POS: BloodType = BloodType { abo: .A, rh: .Pos }
+const AB_POS: BloodType = BloodType { abo: .AB, rh: .Pos }
+
+/// Fake labs: tests swap these in without touching `dispatch`.
+layer Lab.AllClear: Lab { fn screen(_id: u64) fails { Contaminated } { () } }
+layer Lab.RejectAll: Lab { fn screen(id: u64) fails { Contaminated } { fail Contaminated { id } } }
+
+test "O- gives to everyone and AB+ receives from everyone" {
+    for t in all_types() {
+        assert O_NEG.can_give_to(t)
+        assert t.can_give_to(AB_POS)
+        assert t.can_give_to(t)
+    }
+}
+
+test "exactly 27 of the 64 pairs are compatible" {
+    let types = all_types()
+    let n: u64 = 0
+    for d in types { for p in types { if d.can_give_to(p) { n += 1 } } }
+    assert n == 27
+}
+
+test "labels" {
+    assert O_NEG.label() == "O-"
+    assert AB_POS.label() == "AB+"
+}
+
+test "shelf life is capped at 42 days" {
+    assert ShelfDays.check(42).is_some()
+    assert ShelfDays.check(43).is_none()
+}
+
+test "dispatch uses the unit that expires first and skips expired ones" {
+    provide { Lab.AllClear } {
+        let b = Bank.new()
+        let _ = b.donate(O_NEG, 0, 5)
+        let _ = b.donate(O_NEG, 10, 30)
+        let soon = b.donate(A_POS, 10, 20)
+        assert b.dispatch(A_POS, 10)?.id == soon
+        assert b.shelf.len() == 2
+    }
+}
+
+test "an incompatible request leaves the shelf alone" {
+    provide { Lab.AllClear } {
+        let b = Bank.new()
+        let _ = b.donate(A_POS, 0, 30)
+        let got = try { b.dispatch(O_NEG, 0)?.id } catch { NoMatch { in_stock } => in_stock + 100, Contaminated { .. } => 0 }
+        assert got == 101
+        assert b.shelf.len() == 1
+    }
+}
+
+test "a contaminated bag is discarded, not lost" {
+    provide { Lab.RejectAll } {
+        let b = Bank.new()
+        let id = b.donate(O_NEG, 0, 30)
+        let bad = try { b.dispatch(A_POS, 0)?.id } catch { Contaminated { id } => id + 100, NoMatch { .. } => 0 }
+        assert bad == id + 100
+        assert b.shelf.is_empty()
+        assert b.discarded == [id]
+    }
+}
+
+// Property test: random donations and requests. Seeds 0-7 run by default and a
+// failing case shrinks to a small one.
+test "every unit is on the shelf, transfused or discarded" (seed: u64, mut t: std.Tape) {
+    provide { Lab.Demo } {
+        let types = all_types()
+        let b = Bank.new()
+        let used: u64 = 0
+        for day in 0..60u64 {
+            let kind = types[t.pick(8)]
+            if t.pick(2) == 0 {
+                let _ = b.donate(kind, day, ShelfDays(t.pick(43)))
+            } else {
+                used += try { let u = b.dispatch(kind, day)?; assert u.kind.can_give_to(kind); 1 } catch { NoMatch { .. } | Contaminated { .. } => 0 }
+            }
+            assert b.shelf.len() + b.discarded.len() + used == b.next_id - 1
+        }
+    }
+}
+
+// The deterministic scheduler uses virtual time, so these "minutes" cost nothing.
+test "the faster courier wins" {
+    provide { std.tasks.Tasks.Deterministic } {
+        assert fastest(60000, 90000)? == "drone"
+        assert fastest(90000, 60000)? == "bike"
+    }
+}
+
+test "a bank survives a JSON round trip" {
+    let b = Bank.new()
+    let _ = b.donate(AB_POS, 3, 30)
+    assert std.json.decode<Bank>(std.json.encode(b))? == b
+}

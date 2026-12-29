@@ -1,0 +1,38 @@
+// Enums, derives, exhaustive matching and refinement types.
+namespace blood_bank
+
+@derive(Copy, Eq, Show, std.Json) pub enum Abo { O, A, B, AB }
+@derive(Copy, Eq, Show, std.Json) pub enum Rh { Neg, Pos }
+@derive(Copy, Eq, std.Json) pub struct BloodType { pub abo: Abo, pub rh: Rh }
+
+/// A shelf life in days. The compiler wants proof of the range: a literal, a
+/// guard, `ShelfDays(x)` (traps) or `ShelfDays.check(x)` (gives an `Option`).
+pub type ShelfDays = u64 where self <= 42
+
+/// "O-", "AB+" and so on.
+pub fn BloodType.label(t: BloodType) -> str {
+    let s = match t.abo { .O => "O", .A => "A", .B => "B", .AB => "AB" }.clone()
+    s.push(match t.rh { .Neg => "-", .Pos => "+" })
+    s
+}
+
+/// Can red cells from `donor` go to `patient`?
+pub fn BloodType.can_give_to(donor: BloodType, patient: BloodType) -> bool {
+    let abo_ok = match (donor.abo, patient.abo) {
+        (.O, _) => true,
+        (_, .AB) => true,
+        (a, b) => a == b,
+    }
+    abo_ok && (donor.rh == .Neg || patient.rh == .Pos)
+}
+
+/// Every blood type, O- first, AB+ last.
+pub fn all_types() -> Vec<BloodType> {
+    let abos: [Abo; 4] = [.O, .A, .B, .AB]
+    let rhs: [Rh; 2] = [.Neg, .Pos]
+    let out: Vec<BloodType> = []
+    for abo in abos {
+        for rh in rhs { out.push(BloodType { abo, rh }) }
+    }
+    out
+}

@@ -1,0 +1,12 @@
+// Structured concurrency: two couriers race, and the loser is cancelled.
+namespace blood_bank
+
+fn ride(name: str, ms: i64) -> str needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    std.tasks.sleep(std.time.millis(ms))?
+    name.clone()
+}
+
+pub fn fastest(drone_ms: i64, bike_ms: i64) -> str
+    needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    race { ride("drone", drone_ms)?, ride("bike", bike_ms)? }
+}

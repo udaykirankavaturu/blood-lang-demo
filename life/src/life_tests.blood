@@ -1,0 +1,76 @@
+namespace life
+
+/// Turns rows of '#' and '.' into cells.
+fn grid(rows: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for row in rows {
+        for i in 0..row.len() { out.push(if row.byte(i) == '#' { 1 } else { 0 }) }
+    }
+    out
+}
+
+fn run(move cells: Vec<u8>, w: u64, h: u64, generations: u64) -> Vec<u8> {
+    for _ in 0..generations {
+        let next = Vec.filled<u8>(w * h, 0)
+        step(cells, mut next, w, h)
+        cells = move next
+    }
+    cells
+}
+
+/// The rules as the textbook states them: slow and obvious.
+fn textbook(src: [u8], w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let n: u64 = 0
+            for dy in 0..3u64 {
+                for dx in 0..3u64 {
+                    if dx == 1 && dy == 1 { continue }
+                    n += src[(y + h + dy - 1) % h * w + (x + w + dx - 1) % w].to_u64()
+                }
+            }
+            let alive = src[y * w + x] == 1
+            out.push(if n == 3 || (alive && n == 2) { 1 } else { 0 })
+        }
+    }
+    out
+}
+
+test "a block stays still" {
+    let block = grid(["....", ".##.", ".##.", "...."])
+    assert run(block.clone(), 4, 4, 1) == block
+}
+
+test "a blinker turns" {
+    let across = grid([".....", ".....", ".###.", ".....", "....."])
+    let down = grid([".....", "..#..", "..#..", "..#..", "....."])
+    assert run(across.clone(), 5, 5, 1) == down
+    assert run(across.clone(), 5, 5, 2) == across
+}
+
+test "a glider wraps round the edges and comes home" {
+    let glider = grid([".#......", "..#.....", "###.....", "........", "........", "........", "........", "........"])
+    assert run(glider.clone(), 8, 8, 32) == glider
+}
+
+test "both engines match the textbook rules on random grids" (seed: u64, mut t: std.Tape) {
+    // Wide enough for SIMD blocks as well as leftover cells.
+    let w = 3 + t.pick(48)
+    let h = 3 + t.pick(8)
+    let cells: Vec<u8> = []
+    for _ in 0..w * h { cells.push(t.pick(2).to_u8()) }
+    let next = Vec.filled<u8>(w * h, 0)
+    step(cells, mut next, w, h)
+    let want = textbook(cells, w, h)
+    assert next == want
+    let simd_next = Vec.filled<u8>(w * h, 0)
+    step_simd(cells, mut simd_next, w, h)
+    assert simd_next == want
+}
+
+test "life_step refuses buffers of the wrong size" {
+    let small = Vec.filled<u8>(8, 0)
+    let out = Vec.filled<u8>(9, 0)
+    assert life_step(small, mut out, 3, 3) == 1
+}

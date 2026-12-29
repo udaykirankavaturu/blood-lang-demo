@@ -1,0 +1,64 @@
+// A tour of the demo. `main` is the root, so it picks the real services.
+namespace blood_bank
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+fn tour() needs { std.sys.Stdio, std.tasks.Tasks, Lab } fails { std.sys.IoError, std.json.Bad, std.tasks.Cancelled } {
+    say("== 1. Enums and matching: who can receive from whom ==")?
+    let types = all_types()
+    for donor in types {
+        let to = [p.label() for p in types if donor.can_give_to(p)]
+        say("  ${donor.label()} -> ${std.text.join(to, " ")}")?
+    }
+
+    say("\n== 2. Ownership and failures: dispatching bags ==")?
+    let bank = Bank.new()
+    let today: u64 = 100
+    // Donated in all_types order, so ids run 1..8; later ids expire sooner.
+    for i in 0..types.len() {
+        let _ = bank.donate(types[i], today, ShelfDays(40 - i))
+    }
+    let patients: [BloodType; 4] = [
+        .{ abo: .AB, rh: .Pos },
+        .{ abo: .AB, rh: .Pos },
+        .{ abo: .O, rh: .Neg },
+        .{ abo: .O, rh: .Neg },
+    ]
+    for p in patients {
+        let result = try { 
+            let u = bank.dispatch(p, today)?
+            "unit #${u.id} (${u.kind.label()})"
+        } catch {
+            NoMatch { in_stock } => "no compatible unit among $in_stock in stock",
+            Contaminated { id } => "unit #$id failed screening and was discarded",
+        }
+        say("  patient ${p.label()}: $result")?
+    }
+
+    say("\n== 3. Refinement types ==")?
+    for days in [42u64, 43] {
+        let verdict = if ShelfDays.check(days) is .Some(_) { "ok" } else { "rejected" }
+        say("  shelf life of $days days: $verdict")?
+    }
+
+    say("\n== 4. Structured concurrency: racing couriers ==")?
+    say("  first to arrive: ${fastest(20, 400)?}")?
+
+    say("\n== 5. Derived JSON, round-tripped ==")?
+    let json = std.json.encode(bank)
+    say("  $json")?
+    let back = std.json.decode<Bank>(json)?
+    say("  decodes to an equal bank: ${back == bank}")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Lab.Demo } {
+        try { tour()?; 0 } catch {
+            std.sys.IoError { .. } => 1,
+            std.json.Bad { .. } => 2,
+            std.tasks.Cancelled { .. } => 3,
+        }
+    }
+}

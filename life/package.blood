@@ -1,0 +1,5 @@
+Package {
+    name: "life"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["life_step", "life_step_simd"] }
+}
