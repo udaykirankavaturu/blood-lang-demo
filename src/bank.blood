@@ -1,0 +1,77 @@
+// Ownership, linear types, typed failures and swappable services.
+namespace blood_bank
+
+/// A unit on the shelf: ordinary data.
+@derive(Copy, Eq, std.Json)
+pub struct Unit { pub id: u64, pub kind: BloodType, pub expires_day: u64 }
+
+/// A unit taken off the shelf. `linear` means the compiler rejects any path
+/// that forgets it: a bag must end in `transfuse` or `discard`.
+pub linear struct Bag { priv unit: Unit }
+
+@derive(Eq, std.Json)
+pub struct Bank { pub shelf: Vec<Unit>, pub discarded: Vec<u64>, pub next_id: u64 = 1 }
+
+@derive(Copy, Eq, Show) pub struct NoMatch { pub in_stock: u64 }
+@derive(Copy, Eq, Show) pub struct Contaminated { pub id: u64 }
+
+/// The lab is a service: callers say they need one, the root picks which.
+pub service Lab {
+    fn screen(id: u64) fails { Contaminated };
+}
+
+/// The demo lab: every seventh unit fails.
+pub layer Lab.Demo: Lab {
+    fn screen(id: u64) fails { Contaminated } {
+        if id % 7 == 0 { fail Contaminated { id } }
+    }
+}
+
+pub fn Bank.new() -> Bank { Bank { shelf: [], discarded: [] } }
+
+pub fn Bank.donate(mut b: Bank, kind: BloodType, today: u64, keeps: ShelfDays) -> u64 {
+    let id = b.next_id
+    b.shelf.push(Unit { id, kind, expires_day: today + keeps })
+    b.next_id += 1
+    id
+}
+
+/// Takes the compatible, unexpired unit that expires first.
+pub fn Bank.take(mut b: Bank, patient: BloodType, today: u64) -> Bag fails { NoMatch } {
+    let best: Option<u64> = .None
+    for i in 0..b.shelf.len() {
+        let u = b.shelf[i]
+        if u.expires_day < today || !u.kind.can_give_to(patient) { continue }
+        let sooner = match best {
+            .Some(j) => u.expires_day < b.shelf[j].expires_day,
+            .None => true,
+        }
+        if sooner { best = .Some(i) }
+    }
+    let .Some(i) = best else { fail NoMatch { in_stock: b.shelf.len() } }
+    let unit = b.shelf[i]
+    b.shelf = [u for u in b.shelf if u.id != unit.id]
+    Bag { unit }
+}
+
+/// One way to consume a bag.
+pub fn transfuse(move bag: Bag) -> Unit {
+    let Bag { unit } = move bag
+    unit
+}
+
+/// The other way.
+pub fn Bank.discard(mut b: Bank, move bag: Bag) {
+    let Bag { unit } = move bag
+    b.discarded.push(unit.id)
+}
+
+/// Take, screen, transfuse. If screening fails, `errdefer` bins the bag;
+/// delete that line and this no longer compiles.
+pub fn Bank.dispatch(mut b: Bank, patient: BloodType, today: u64) -> Unit
+    needs { Lab } fails { NoMatch, Contaminated } {
+    let bag = b.take(patient, today)?
+    errdefer b.discard(move bag)
+    Lab.screen(bag.unit.id)?
+    transfuse(move bag)
+}
